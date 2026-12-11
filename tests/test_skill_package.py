@@ -52,7 +52,7 @@ class TestSkillPackage(unittest.TestCase):
             target.relative_to(SKILL_DIR.resolve())
 
         script_refs = re.findall(r"scripts/[A-Za-z0-9_.-]+\.py", text)
-        self.assertGreaterEqual(len(script_refs), 4, "SKILL.md should reference all four scripts")
+        self.assertGreaterEqual(len(script_refs), 5, "SKILL.md should reference run_audit and all four scripts")
         for rel in script_refs:
             target = (SKILL_DIR / rel).resolve()
             self.assertTrue(target.is_file(), f"missing referenced script: {rel}")
@@ -72,7 +72,8 @@ class TestSkillPackage(unittest.TestCase):
         stdlib = set(sys.stdlib_module_names)
         scripts_dir = SKILL_DIR / "scripts"
         py_files = sorted(scripts_dir.glob("*.py"))
-        self.assertGreaterEqual(len(py_files), 5)
+        self.assertGreaterEqual(len(py_files), 6)
+        allowed = stdlib | {p.stem for p in py_files}
 
         for script in py_files:
             py_compile.compile(str(script), doraise=True)
@@ -87,10 +88,10 @@ class TestSkillPackage(unittest.TestCase):
                 if isinstance(node, ast.Import):
                     for alias in node.names:
                         top = alias.name.split(".")[0]
-                        self.assertIn(top, stdlib | {"_common"}, f"non-stdlib import '{top}' in {script.name}")
+                        self.assertIn(top, allowed, f"non-stdlib import '{top}' in {script.name}")
                 elif isinstance(node, ast.ImportFrom) and node.module:
                     top = node.module.split(".")[0]
-                    self.assertIn(top, stdlib | {"_common"}, f"non-stdlib import '{top}' in {script.name}")
+                    self.assertIn(top, allowed, f"non-stdlib import '{top}' in {script.name}")
 
     def test_logo_svgs_match_build_script_and_have_no_live_text(self) -> None:
         logo_dir = REPO_ROOT / "assets" / "logo"

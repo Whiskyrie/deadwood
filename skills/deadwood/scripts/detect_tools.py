@@ -6,7 +6,7 @@ from __future__ import annotations
 import argparse
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from _common import (
     emit_json,
@@ -73,18 +73,7 @@ def detect_tools(root: Path) -> dict[str, Any]:
     }
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Detect stack, git state, and local tools.")
-    parser.add_argument("--root", default=".", help="Target repository root")
-    parser.add_argument("--base", default=None, help="Optional git base ref for diff scope")
-    args = parser.parse_args()
-
-    try:
-        root = resolve_root(args.root)
-    except ValueError as exc:
-        emit_json({"tool": "detect_tools", "status": "error", "errors": [str(exc)]}, exit_code=1)
-        return
-
+def collect_inventory(root: Path, base: Optional[str] = None) -> dict[str, Any]:
     cargo_files = find_files_named(root, ["Cargo.toml"])
     package_files = find_files_named(root, ["package.json"])
     tsconfig_files = [
@@ -103,7 +92,7 @@ def main() -> None:
     changed_errors: list[str] = []
     changed: set[str] = set()
     if git["is_git_repo"]:
-        changed, changed_errors = git_changed_files(root, base=args.base)
+        changed, changed_errors = git_changed_files(root, base=base)
 
     changed_rust = sorted(f for f in changed if Path(f).suffix.lower() in RUST_EXTS)
     changed_ts = sorted(f for f in changed if Path(f).suffix.lower() in TS_EXTS)
@@ -116,9 +105,9 @@ def main() -> None:
     if has_ts:
         refs.insert(1 if has_rust else 0, "references/typescript.md")
 
-    recommended_scope = "diff" if (args.base or changed_rust or changed_ts) else "full"
+    recommended_scope = "diff" if (base or changed_rust or changed_ts) else "full"
 
-    payload: dict[str, Any] = {
+    return {
         "tool": "detect_tools",
         "root": str(root),
         "status": "ok" if not changed_errors else "partial",
@@ -134,7 +123,7 @@ def main() -> None:
         },
         "git": git,
         "changed_files": {
-            "base": args.base,
+            "base": base,
             "rust": changed_rust,
             "typescript": changed_ts,
             "total": len(changed),
@@ -145,7 +134,21 @@ def main() -> None:
         "tier1_auto_clean_eligible": bool(git["is_git_repo"]),
         "errors": changed_errors,
     }
-    emit_json(payload)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Detect stack, git state, and local tools.")
+    parser.add_argument("--root", default=".", help="Target repository root")
+    parser.add_argument("--base", default=None, help="Optional git base ref for diff scope")
+    args = parser.parse_args()
+
+    try:
+        root = resolve_root(args.root)
+    except ValueError as exc:
+        emit_json({"tool": "detect_tools", "status": "error", "errors": [str(exc)]}, exit_code=1)
+        return
+
+    emit_json(collect_inventory(root, base=args.base))
 
 
 if __name__ == "__main__":

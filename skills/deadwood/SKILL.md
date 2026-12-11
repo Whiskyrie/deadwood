@@ -26,48 +26,38 @@ Do not report or fix formatting (`rustfmt`, `prettier`), cosmetic lint nits,
 security/OWASP vulnerabilities, or micro-performance tweaks unless they directly
 involve dead or duplicated code.
 
-## Stage 1: Scope and inventory
+## Stage 1 & 2: Inventory and deterministic collection
 
-Run the read-only inventory script from this skill's directory against the
-target repository root:
+Run the single-entry read-only orchestrator from this skill's directory against
+the target repository root:
 
 ```sh
-python3 scripts/detect_tools.py --root <target-root>
+python3 scripts/run_audit.py --root <target-root>
 ```
 
-Use `--base <git-ref>` when reviewing a branch or PR against a base ref.
+Common flags:
 
-1. Decide the scope:
-   - Use **diff mode** (`--diff`) when the user is reviewing current changes, a
-     branch, or a PR, and changed Rust/TS files exist.
-   - Use **full mode** (`--full`) when the user asks to audit the whole
-     repository or a specific subdirectory.
-2. Load only the references that match the detected stack:
-   - Rust present (`Cargo.toml`): read [references/rust.md](./references/rust.md).
-   - TypeScript present (`tsconfig.json` or `package.json`): read
-     [references/typescript.md](./references/typescript.md).
+- `--diff` / `--full` — override automatic scope selection (defaults to `diff`
+  when changed Rust/TS files or `--base` are present, otherwise `full`).
+- `--base <git-ref>` — diff against a branch/commit for PR reviews.
+- `--exclude-tests` — omit test-only duplication clusters when focusing on
+  production code.
+
+For targeted single-domain runs, the underlying read-only scripts remain
+callable directly: `scripts/detect_tools.py`, `scripts/scan_rust.py`,
+`scripts/scan_ts.py`, and `scripts/scan_dupes.py`.
+
+1. Load only the references matching `inventory.references_to_load`:
+   - Rust present: read [references/rust.md](./references/rust.md).
+   - TypeScript present: read [references/typescript.md](./references/typescript.md).
    - Always read [references/duplication-hygiene.md](./references/duplication-hygiene.md)
      and [references/report-template.md](./references/report-template.md).
+2. Note any missing optional tools (`cargo-machete`, `knip`, `fallow`, `jscpd`)
+   so the report states its coverage honestly.
 
 If Python 3 is unavailable, run the equivalent shell checks listed in the
 language references directly. Never run `npx` or any package manager to download
 tools silently.
-
-## Stage 2: Deterministic collection
-
-Run only the read-only scanners for the detected languages (append `--diff` or
-`--base <ref>` when in diff mode):
-
-```sh
-python3 scripts/scan_rust.py --root <target-root>
-python3 scripts/scan_ts.py --root <target-root>
-python3 scripts/scan_dupes.py --root <target-root>
-```
-
-All scripts are strictly read-only and return JSON (`status`, `tools_used`,
-`tools_missing`, `findings`, `errors`). Note any missing optional tools
-(`cargo-machete`, `knip`, `fallow`, `jscpd`) so the report states its coverage
-honestly.
 
 ## Stage 3: Semantic verification and false-positive filtering
 
@@ -102,8 +92,8 @@ Do not copy raw scanner output into the report. Verify every candidate:
 Run Stage 4 only if **all three** hold:
 
 - The user did not ask for a read-only audit.
-- The target is inside a Git repository (`git.is_git_repo == true`) so edits
-  can be diffed and reverted cleanly.
+- The target is inside a Git repository (`inventory.git.is_git_repo == true`)
+  so edits can be diffed and reverted cleanly.
 - At least one confirmed Tier 1 finding exists.
 
 Procedure:

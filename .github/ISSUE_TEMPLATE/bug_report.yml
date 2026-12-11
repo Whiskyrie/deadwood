@@ -1,0 +1,50 @@
+name: Bug report
+description: Something deadwood does is wrong or produces a false positive.
+labels: [bug]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - SKILL.md / references
+        - run_audit.py / detect_tools.py
+        - scan_rust.py
+        - scan_ts.py
+        - scan_dupes.py
+    validations:
+      required: true
+  - type: dropdown
+    id: harness
+    attributes:
+      label: Harness
+      options:
+        - Antigravity
+        - Claude Code
+        - Hermes
+        - Cursor / Other
+        - Scripts only (CLI)
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Commands or scenario
+      description: Exact command or minimal Rust/TypeScript snippet that reproduces the issue.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: JSON output, exit code, or false positive details.
+      render: text
+    validations:
+      required: true

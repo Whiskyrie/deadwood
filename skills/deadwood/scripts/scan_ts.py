@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only TypeScript dead-code and suppression scanner for deadwood."""
+"""Read-only TypeScript dead-code, alias-aware orphan, and suppression scanner."""
 
 from __future__ import annotations
 
@@ -72,28 +72,100 @@ CONVENTION_ENTRY_NAMES = {
 }
 
 
-def run_knip(
-    root: Path,
-    knip_bin: str,
-    scope_files: Optional[Set[str]],
-) -> tuple[list[dict[str, Any]], list[str], bool]:
-    res = run_cmd([knip_bin, "--reporter", "json"], cwd=root, timeout=120)
-    if res["timed_out"]:
-        return [], ["knip timed out"], False
-    stdout = res["stdout"].strip()
-    if not stdout.startswith("{"):
-        if not res["ok"]:
-            snippet = (res["stderr"] or stdout).splitlines()[-2:]
-            return [], [f"knip did not produce JSON: {' | '.join(snippet)}"], False
-        return [], [], True
+def strip_jsonc(text: str) -> str:
+    """Strip // and /* */ comments and trailing commas from JSONC (tsconfig.json)."""
+    out: list[str] = []
+    i, n = 0, len(text)
+    in_str = False
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if in_str:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(nxt)
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+        elif ch == "/" and nxt == "/":
+            i += 2
+            while i < n and text[i] != "\n":
+                i += 1
+        elif ch == "/" and nxt == "*":
+            i += 2
+            while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
+                i += 1
+            i += 2
+        else:
+            out.append(ch)
+            i += 1
+    cleaned = "".join(out)
+    # Remove trailing commas before } or ] outside strings
+    return re.sub(r",(\s*[}\]])", r"\1", cleaned)
+
+
+def load_tsconfig_aliases(tsconfig_path: Path, seen: Optional[Set[Path]] = None) -> tuple[Path, dict[str, list[str]]]:
+    """Load merged (base_dir, paths) from a tsconfig.json (following local extends)."""
+    resolved = tsconfig_path.resolve()
+    visited = set() if seen is None else seen
+    if resolved in visited or not resolved.is_file():
+        return resolved.parent, {}
+    visited.add(resolved)
 
     try:
-        data = json.loads(stdout)
+        data = json.loads(strip_jsonc(read_text_safe(resolved)))
+    except json.JSONDecodeError:
+        return resolved.parent, {}
+    if not isinstance(data, dict):
+        return resolved.parent, {}
+
+    base_dir = resolved.parent
+    merged_paths: dict[str, list[str]] = {}
+
+    extends = data.get("extends")
+    if isinstance(extends, str) and extends.startswith("."):
+        parent_cand = (resolved.parent / extends)
+        if not parent_cand.suffix:
+            parent_cand = parent_cand.with_suffix(".json")
+        if parent_cand.is_file():
+            p_base, p_paths = load_tsconfig_aliases(parent_cand, visited)
+            base_dir = p_base
+            merged_paths.update(p_paths)
+
+    opts = data.get("compilerOptions")
+    if isinstance(opts, dict):
+        if isinstance(opts.get("baseUrl"), str):
+            base_dir = (resolved.parent / opts["baseUrl"]).resolve()
+        raw_paths = opts.get("paths")
+        if isinstance(raw_paths, dict):
+            for pat, targets in raw_paths.items():
+                if isinstance(pat, str) and isinstance(targets, list):
+                    merged_paths[pat] = [t for t in targets if isinstance(t, str)]
+
+    return base_dir, merged_paths
+
+
+def parse_knip_json(
+    stdout: str,
+    scope_files: Optional[Set[str]] = None,
+) -> tuple[list[dict[str, Any]], list[str], bool]:
+    text = stdout.strip()
+    if not text.startswith("{"):
+        return [], [], False
+    try:
+        data = json.loads(text)
     except json.JSONDecodeError as exc:
         return [], [f"failed to parse knip JSON: {exc}"], False
 
     findings: list[dict[str, Any]] = []
-    for rel in data.get("files", []):
+    for rel in data.get("files", []) or []:
         rel_posix = Path(rel).as_posix()
         if scope_files is not None and rel_posix not in scope_files:
             continue
@@ -109,7 +181,7 @@ def run_knip(
             }
         )
 
-    for issue in data.get("issues", []):
+    for issue in data.get("issues", []) or []:
         rel_posix = Path(issue.get("file", "")).as_posix()
         if not rel_posix:
             continue
@@ -147,19 +219,32 @@ def run_knip(
     return findings, [], True
 
 
-def run_fallow(
+def run_knip(
     root: Path,
-    fallow_bin: str,
+    knip_bin: str,
     scope_files: Optional[Set[str]],
 ) -> tuple[list[dict[str, Any]], list[str], bool]:
-    res = run_cmd([fallow_bin, "dead-code", "--format", "json"], cwd=root, timeout=120)
+    res = run_cmd([knip_bin, "--reporter", "json"], cwd=root, timeout=120)
     if res["timed_out"]:
-        return [], ["fallow timed out"], False
+        return [], ["knip timed out"], False
     stdout = res["stdout"].strip()
-    if not stdout or not (stdout.startswith("{") or stdout.startswith("[")):
-        return [], [f"fallow did not emit JSON (exit {res['exit_code']})"], False
+    if not stdout.startswith("{"):
+        if not res["ok"]:
+            snippet = (res["stderr"] or stdout).splitlines()[-2:]
+            return [], [f"knip did not produce JSON: {' | '.join(snippet)}"], False
+        return [], [], True
+    return parse_knip_json(stdout, scope_files=scope_files)
+
+
+def parse_fallow_json(
+    stdout: str,
+    scope_files: Optional[Set[str]] = None,
+) -> tuple[list[dict[str, Any]], list[str], bool]:
+    text = stdout.strip()
+    if not text or not (text.startswith("{") or text.startswith("[")):
+        return [], [], False
     try:
-        data = json.loads(stdout)
+        data = json.loads(text)
     except json.JSONDecodeError as exc:
         return [], [f"failed to parse fallow JSON: {exc}"], False
 
@@ -205,6 +290,60 @@ def run_fallow(
     return findings, [], True
 
 
+def run_fallow(
+    root: Path,
+    fallow_bin: str,
+    scope_files: Optional[Set[str]],
+) -> tuple[list[dict[str, Any]], list[str], bool]:
+    res = run_cmd([fallow_bin, "dead-code", "--format", "json"], cwd=root, timeout=120)
+    if res["timed_out"]:
+        return [], ["fallow timed out"], False
+    findings, errs, ok = parse_fallow_json(res["stdout"], scope_files=scope_files)
+    if not ok and not errs:
+        return [], [f"fallow did not emit JSON (exit {res['exit_code']})"], False
+    return findings, errs, ok
+
+
+def parse_tsc_output(
+    output: str,
+    root: Path,
+    scope_files: Optional[Set[str]] = None,
+) -> list[dict[str, Any]]:
+    findings: list[dict[str, Any]] = []
+    seen: Set[tuple[str, int, str]] = set()
+    for line in output.splitlines():
+        m = TSC_DIAG_RE.match(line.strip())
+        if not m:
+            continue
+        raw_file, line_str, _col, code, msg = m.groups()
+        if code not in TS_UNUSED_CODES:
+            continue
+        fpath = Path(raw_file)
+        if not fpath.is_absolute():
+            fpath = root / fpath
+        rel_file = to_rel_posix(fpath, root)
+        if scope_files is not None and rel_file not in scope_files:
+            continue
+        line_no = int(line_str)
+        key = (rel_file, line_no, code)
+        if key in seen:
+            continue
+        seen.add(key)
+        cat, tier = TS_UNUSED_CODES[code]
+        findings.append(
+            {
+                "category": cat,
+                "tier": tier,
+                "confidence": "high",
+                "file": rel_file,
+                "line": line_no,
+                "source": "tsc",
+                "message": f"{code}: {msg}",
+            }
+        )
+    return findings
+
+
 def run_tsc(
     root: Path,
     tsc_bin: str,
@@ -213,7 +352,6 @@ def run_tsc(
 ) -> tuple[list[dict[str, Any]], list[str]]:
     findings: list[dict[str, Any]] = []
     errors: list[str] = []
-    seen: Set[tuple[str, int, str]] = set()
     targets = [rel for rel in tsconfig_files if Path(rel).name == "tsconfig.json"]
     if not targets:
         return [], []
@@ -225,36 +363,7 @@ def run_tsc(
             errors.append(f"tsc timed out for {rel_cfg}")
             continue
         combined = "\n".join([res["stdout"], res["stderr"]])
-        for line in combined.splitlines():
-            m = TSC_DIAG_RE.match(line.strip())
-            if not m:
-                continue
-            raw_file, line_str, _col, code, msg = m.groups()
-            if code not in TS_UNUSED_CODES:
-                continue
-            fpath = Path(raw_file)
-            if not fpath.is_absolute():
-                fpath = root / fpath
-            rel_file = to_rel_posix(fpath, root)
-            if scope_files is not None and rel_file not in scope_files:
-                continue
-            line_no = int(line_str)
-            key = (rel_file, line_no, code)
-            if key in seen:
-                continue
-            seen.add(key)
-            cat, tier = TS_UNUSED_CODES[code]
-            findings.append(
-                {
-                    "category": cat,
-                    "tier": tier,
-                    "confidence": "high",
-                    "file": rel_file,
-                    "line": line_no,
-                    "source": "tsc",
-                    "message": f"{code}: {msg}",
-                }
-            )
+        findings.extend(parse_tsc_output(combined, root, scope_files=scope_files))
     return findings, errors
 
 
@@ -292,13 +401,8 @@ def scan_suppressions_and_comments(root: Path, ts_files: list[str]) -> list[dict
     return findings
 
 
-def _resolve_relative_ts(importer: Path, spec: str, root: Path, all_set: Set[str]) -> Optional[str]:
-    if not spec.startswith("."):
-        return None
-    base = (importer.parent / spec).resolve()
+def _match_ts_candidate(base: Path, root: Path, all_set: Set[str]) -> Optional[str]:
     candidates: list[Path] = []
-
-    # Handle ESM-style .js/.jsx/.mjs/.cjs pointing to .ts/.tsx/.mts/.cts sources
     ext_map = {".js": (".ts", ".tsx"), ".jsx": (".tsx", ".ts"), ".mjs": (".mts",), ".cjs": (".cts",)}
     if base.suffix in ext_map:
         for ts_ext in ext_map[base.suffix]:
@@ -317,6 +421,45 @@ def _resolve_relative_ts(importer: Path, spec: str, root: Path, all_set: Set[str
     return None
 
 
+def _resolve_ts_specifier(
+    importer: Path,
+    spec: str,
+    root: Path,
+    all_set: Set[str],
+    tsconfig_map: list[tuple[Path, Path, dict[str, list[str]]]],
+) -> Optional[str]:
+    if spec.startswith("."):
+        return _match_ts_candidate((importer.parent / spec).resolve(), root, all_set)
+
+    # Try nearest matching tsconfig's paths / baseUrl
+    imp_resolved = importer.resolve()
+    for cfg_dir, base_dir, paths in tsconfig_map:
+        try:
+            imp_resolved.relative_to(cfg_dir)
+        except ValueError:
+            continue
+        for pat, targets in paths.items():
+            if "*" in pat:
+                prefix, suffix = pat.split("*", 1)
+                if spec.startswith(prefix) and spec.endswith(suffix):
+                    wild = spec[len(prefix) : len(spec) - len(suffix) if suffix else len(spec)]
+                    for target in targets:
+                        mapped = target.replace("*", wild, 1)
+                        hit = _match_ts_candidate((base_dir / mapped).resolve(), root, all_set)
+                        if hit:
+                            return hit
+            elif spec == pat:
+                for target in targets:
+                    hit = _match_ts_candidate((base_dir / target).resolve(), root, all_set)
+                    if hit:
+                        return hit
+        # Also allow bare baseUrl imports (e.g. "components/Button" with baseUrl: "src")
+        hit = _match_ts_candidate((base_dir / spec).resolve(), root, all_set)
+        if hit:
+            return hit
+    return None
+
+
 def _is_entry_or_test(rel: str, pkg_mentions: str) -> bool:
     p = Path(rel)
     name = p.name
@@ -329,7 +472,7 @@ def _is_entry_or_test(rel: str, pkg_mentions: str) -> bool:
         return True
     if any(part in {"tests", "__tests__", "e2e", "pages", "app", "routes", "bin"} for part in p.parts):
         return True
-    if rel in pkg_mentions or stem in pkg_mentions and f"{stem}." in pkg_mentions:
+    if rel in pkg_mentions or (stem in pkg_mentions and f"{stem}." in pkg_mentions):
         return True
     return False
 
@@ -337,9 +480,17 @@ def _is_entry_or_test(rel: str, pkg_mentions: str) -> bool:
 def scan_orphan_ts_files(
     root: Path,
     all_ts_files: list[str],
+    tsconfig_files: list[str],
     scope_files: Optional[Set[str]],
 ) -> list[dict[str, Any]]:
     all_set = set(all_ts_files)
+    # Sort tsconfigs deepest-first so nested workspace packages match before root
+    tsconfig_map: list[tuple[Path, Path, dict[str, list[str]]]] = []
+    for rel_cfg in sorted(tsconfig_files, key=lambda s: (-len(Path(s).parts), s)):
+        cfg_path = root / rel_cfg
+        base_dir, paths = load_tsconfig_aliases(cfg_path)
+        tsconfig_map.append((cfg_path.parent.resolve(), base_dir, paths))
+
     imported: Set[str] = set()
     for rel in all_ts_files:
         fpath = root / rel
@@ -348,7 +499,7 @@ def scan_orphan_ts_files(
             spec = match.group(1) or match.group(2)
             if not spec:
                 continue
-            resolved = _resolve_relative_ts(fpath, spec, root, all_set)
+            resolved = _resolve_ts_specifier(fpath, spec, root, all_set, tsconfig_map)
             if resolved:
                 imported.add(resolved)
 
@@ -375,34 +526,27 @@ def scan_orphan_ts_files(
                 "line": 1,
                 "source": "deadwood-heuristic",
                 "message": (
-                    "no relative import references this file "
-                    "(verify path aliases, dynamic imports, and package entrypoints)"
+                    "no relative or tsconfig-alias import references this file "
+                    "(verify dynamic imports, bundler aliases, and package entrypoints)"
                 ),
             }
         )
     return findings
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Read-only TypeScript dead-code scanner.")
-    parser.add_argument("--root", default=".", help="Target repository root")
-    parser.add_argument("--diff", action="store_true", help="Restrict findings to git changed files")
-    parser.add_argument("--base", default=None, help="Git base ref (implies --diff)")
-    parser.add_argument("--no-tools", action="store_true", help="Skip knip, fallow, and tsc")
-    args = parser.parse_args()
-
-    try:
-        root = resolve_root(args.root)
-    except ValueError as exc:
-        emit_json({"tool": "scan_ts", "status": "error", "errors": [str(exc)]}, exit_code=1)
-        return
-
+def scan_ts(
+    root: Path,
+    *,
+    diff: bool = False,
+    base: Optional[str] = None,
+    no_tools: bool = False,
+) -> dict[str, Any]:
     errors: list[str] = []
     scope_files: Optional[Set[str]] = None
     scope_label = "full"
-    if args.diff or args.base:
-        scope_label = f"diff:{args.base}" if args.base else "diff:working-tree"
-        scope_files, git_errs = git_changed_files(root, base=args.base)
+    if diff or base:
+        scope_label = f"diff:{base}" if base else "diff:working-tree"
+        scope_files, git_errs = git_changed_files(root, base=base)
         errors.extend(git_errs)
 
     all_ts_files = walk_files(root, TS_EXTS)
@@ -412,30 +556,27 @@ def main() -> None:
     tsconfig_files = [
         rel
         for rel in walk_files(root, (".json",))
-        if Path(rel).name == "tsconfig.json"
+        if Path(rel).name == "tsconfig.json" or Path(rel).name.startswith("tsconfig.")
     ]
 
     if not all_ts_files and not tsconfig_files:
-        emit_json(
-            {
-                "tool": "scan_ts",
-                "root": str(root),
-                "scope": scope_label,
-                "status": "unavailable",
-                "tools_used": [],
-                "tools_missing": [],
-                "findings": [],
-                "errors": errors,
-            }
-        )
-        return
+        return {
+            "tool": "scan_ts",
+            "root": str(root),
+            "scope": scope_label,
+            "status": "unavailable",
+            "tools_used": [],
+            "tools_missing": [],
+            "findings": [],
+            "errors": errors,
+        }
 
     tools_used: list[str] = ["deadwood-heuristic"]
     tools_missing: list[str] = []
     findings: list[dict[str, Any]] = []
     has_graph_tool = False
 
-    if not args.no_tools:
+    if not no_tools:
         knip_bin = find_local_bin(root, "knip")
         if knip_bin:
             k_findings, k_errs, k_ok = run_knip(root, knip_bin, scope_files)
@@ -469,22 +610,37 @@ def main() -> None:
 
     findings.extend(scan_suppressions_and_comments(root, scoped_ts_files))
     if not has_graph_tool:
-        findings.extend(scan_orphan_ts_files(root, all_ts_files, scope_files))
+        findings.extend(scan_orphan_ts_files(root, all_ts_files, tsconfig_files, scope_files))
 
     findings.sort(key=lambda f: (f["tier"], f["file"], f["line"], f["category"]))
     status = "ok" if not errors else "partial"
-    emit_json(
-        {
-            "tool": "scan_ts",
-            "root": str(root),
-            "scope": scope_label,
-            "status": status,
-            "tools_used": tools_used,
-            "tools_missing": tools_missing,
-            "findings": findings,
-            "errors": errors,
-        }
-    )
+    return {
+        "tool": "scan_ts",
+        "root": str(root),
+        "scope": scope_label,
+        "status": status,
+        "tools_used": tools_used,
+        "tools_missing": tools_missing,
+        "findings": findings,
+        "errors": errors,
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Read-only TypeScript dead-code scanner.")
+    parser.add_argument("--root", default=".", help="Target repository root")
+    parser.add_argument("--diff", action="store_true", help="Restrict findings to git changed files")
+    parser.add_argument("--base", default=None, help="Git base ref (implies --diff)")
+    parser.add_argument("--no-tools", action="store_true", help="Skip knip, fallow, and tsc")
+    args = parser.parse_args()
+
+    try:
+        root = resolve_root(args.root)
+    except ValueError as exc:
+        emit_json({"tool": "scan_ts", "status": "error", "errors": [str(exc)]}, exit_code=1)
+        return
+
+    emit_json(scan_ts(root, diff=args.diff, base=args.base, no_tools=args.no_tools))
 
 
 if __name__ == "__main__":

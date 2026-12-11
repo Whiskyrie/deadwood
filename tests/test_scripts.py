@@ -234,6 +234,40 @@ class TestScanRust(unittest.TestCase):
             files_flagged = {f["file"] for f in data["findings"]}
             self.assertEqual(files_flagged, {"src/b.rs"})
 
+    def test_detects_dead_cfg_feature_and_fallback_unused_dependency(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_files(
+                root,
+                {
+                    "Cargo.toml": (
+                        '[package]\nname = "featcheck"\nversion = "0.1.0"\nedition = "2021"\n\n'
+                        "[features]\n"
+                        "metrics = []\n\n"
+                        "[dependencies]\n"
+                        'serde = "1"\n'
+                        'unused-crate = "0.2"\n'
+                    ),
+                    "src/lib.rs": (
+                        "use serde::Serialize;\n"
+                        '#[cfg(feature = "metrics")]\n'
+                        "pub fn record() {}\n"
+                        '#[cfg(feature = "ghost_flag")]\n'
+                        "pub fn never_compiled() {}\n"
+                    ),
+                },
+            )
+            code, data = run_script("scan_rust.py", ["--root", str(root), "--no-cargo"])
+            self.assertEqual(code, 0)
+
+            dead_cfgs = [f for f in data["findings"] if f["category"] == "dead-cfg-feature"]
+            self.assertEqual(len(dead_cfgs), 1)
+            self.assertIn("ghost_flag", dead_cfgs[0]["message"])
+
+            unused_deps = [f for f in data["findings"] if f["category"] == "unused-dependency"]
+            self.assertEqual(len(unused_deps), 1)
+            self.assertIn("unused-crate", unused_deps[0]["message"])
+
 
 class TestScanTs(unittest.TestCase):
     def test_detects_orphan_suppressions_and_commented_code_read_only(self) -> None:
@@ -278,6 +312,50 @@ class TestScanTs(unittest.TestCase):
             self.assertIn(("suppressed-warning", "src/used.ts"), pairs)
             self.assertIn(("commented-code", "src/used.ts"), pairs)
             self.assertNotIn(("suppressed-warning", "node_modules/lib/src/bad.ts"), pairs)
+
+    def test_tsconfig_jsonc_extends_and_paths_prevent_false_orphans(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_files(
+                root,
+                {
+                    "tsconfig.base.json": (
+                        "{\n"
+                        "  // shared base config with trailing comma\n"
+                        '  "compilerOptions": {\n'
+                        '    "baseUrl": ".",\n'
+                        '    "paths": {\n'
+                        '      "~/*": ["src/lib/*"],\n'
+                        "    },\n"
+                        "  },\n"
+                        "}\n"
+                    ),
+                    "tsconfig.json": (
+                        "{\n"
+                        '  "extends": "./tsconfig.base.json",\n'
+                        '  "compilerOptions": {\n'
+                        '    /* alias for components */\n'
+                        '    "paths": {\n'
+                        '      "@/*": ["src/*"],\n'
+                        '      "~/*": ["src/lib/*"],\n'
+                        "    },\n"
+                        "  },\n"
+                        "}\n"
+                    ),
+                    "src/index.ts": (
+                        'import { Button } from "@/components/Button";\n'
+                        'import { formatId } from "~/format";\n'
+                        "console.log(Button, formatId('x'));\n"
+                    ),
+                    "src/components/Button.tsx": "export const Button = () => null;\n",
+                    "src/lib/format.ts": "export const formatId = (v: string) => v.trim();\n",
+                    "src/trulyDead.ts": "export const dead = 42;\n",
+                },
+            )
+            code, data = run_script("scan_ts.py", ["--root", str(root), "--no-tools"])
+            self.assertEqual(code, 0)
+            orphans = {f["file"] for f in data["findings"] if f["category"] == "orphan-file"}
+            self.assertEqual(orphans, {"src/trulyDead.ts"})
 
 
 class TestScanDupes(unittest.TestCase):
@@ -450,6 +528,125 @@ class TestScanDupes(unittest.TestCase):
             for f in dupes:
                 self.assertEqual(f["file"], f["duplicate_file"])
                 self.assertLess(f["end_line"], f["duplicate_line"], f"overlapping same-file clone: {f}")
+
+    def test_clusters_three_way_clones_and_separates_test_code(self) -> None:
+        prod_block = (
+            "pub fn score_items(items: &[i64], limit: i64) -> i64 {\n"
+            "    let mut total = 0;\n"
+            "    let mut seen = 0;\n"
+            "    for item in items {\n"
+            "        if *item <= 0 {\n"
+            "            continue;\n"
+            "        }\n"
+            "        total += *item * 3;\n"
+            "        seen += 1;\n"
+            "        if seen >= limit {\n"
+            "            break;\n"
+            "        }\n"
+            "    }\n"
+            "    total + seen\n"
+            "}\n"
+        )
+        test_block = (
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    #[test]\n"
+            "    fn check_one() {\n"
+            "        let mut sum = 0;\n"
+            "        let mut n = 0;\n"
+            "        for x in [1, 2, 3, 4] {\n"
+            "            if x > 0 {\n"
+            "                sum += x * 10;\n"
+            "                n += 1;\n"
+            "            }\n"
+            "        }\n"
+            "        assert!(sum > n);\n"
+            "    }\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_files(
+                root,
+                {
+                    "src/a.rs": prod_block + "\npub fn alpha_only() -> i32 { 1 }\n\n" + test_block,
+                    "src/b.rs": (
+                        prod_block
+                        + "\npub fn beta_only(flag: bool) -> bool { !flag }\n\n"
+                        + test_block.replace("check_one", "check_two")
+                    ),
+                    "src/c.rs": prod_block,
+                },
+            )
+            code, data = run_script("scan_dupes.py", ["--root", str(root), "--no-jscpd"])
+            self.assertEqual(code, 0)
+            dupes = data["findings"]
+            # Production 3-way clone must be clustered into 1 finding and ranked first
+            self.assertGreaterEqual(len(dupes), 2)
+            first = dupes[0]
+            self.assertFalse(first["all_in_test"])
+            self.assertEqual(first["occurrences"], 3)
+            self.assertEqual(
+                [loc["file"] for loc in first["locations"]],
+                ["src/a.rs", "src/b.rs", "src/c.rs"],
+            )
+            test_only = [f for f in dupes if f["all_in_test"]]
+            self.assertTrue(test_only, "expected #[cfg(test)] clone to be tagged all_in_test=True")
+
+            # --exclude-tests drops the test-only clone while keeping the production cluster
+            code, filtered = run_script(
+                "scan_dupes.py", ["--root", str(root), "--no-jscpd", "--exclude-tests"]
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(len(filtered["findings"]), 1)
+            self.assertFalse(filtered["findings"][0]["all_in_test"])
+
+
+class TestRunAudit(unittest.TestCase):
+    def test_orchestrates_monorepo_in_single_call_read_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_files(
+                root,
+                {
+                    "Cargo.toml": '[package]\nname = "mono"\nversion = "0.1.0"\nedition = "2021"\n',
+                    "src/main.rs": "#[allow(dead_code)]\nfn main() {}\n",
+                    "web/tsconfig.json": '{"compilerOptions": {"strict": true}}\n',
+                    "web/src/index.ts": "export const live = 1;\n",
+                    "web/src/orphan.ts": "export const dead = 2;\n",
+                },
+            )
+            before = snapshot_tree(root)
+            code, data = run_script(
+                "run_audit.py",
+                ["--root", str(root), "--full", "--no-cargo", "--no-ts-tools", "--no-jscpd"],
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(data["tool"], "run_audit")
+            self.assertEqual(data["status"], "ok")
+            self.assertEqual(data["scope"], "full")
+            self.assertIsNotNone(data["scans"]["rust"])
+            self.assertIsNotNone(data["scans"]["typescript"])
+            self.assertIsNotNone(data["scans"]["duplication"])
+            self.assertGreaterEqual(data["summary"]["tier2_count"], 2)
+            self.assertEqual(before, snapshot_tree(root))
+
+    def test_skips_absent_language_scanner(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_files(
+                root,
+                {
+                    "Cargo.toml": '[package]\nname = "onlyrs"\nversion = "0.1.0"\nedition = "2021"\n',
+                    "src/lib.rs": "pub fn ok() -> i32 { 1 }\n",
+                },
+            )
+            code, data = run_script(
+                "run_audit.py", ["--root", str(root), "--full", "--no-cargo", "--no-jscpd"]
+            )
+            self.assertEqual(code, 0)
+            self.assertIsNotNone(data["scans"]["rust"])
+            self.assertIsNone(data["scans"]["typescript"])
 
 
 if __name__ == "__main__":

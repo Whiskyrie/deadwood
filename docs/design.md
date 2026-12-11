@@ -45,10 +45,11 @@ deadwood/
 │   │   └── report-template.md       # Structured report format and approval prompt
 │   └── scripts/                     # Read-only Python 3 stdlib scripts
 │       ├── _common.py               # Shared ignore lists, git helpers, JSON output, subprocess runner
+│       ├── run_audit.py             # Single-entry orchestrator running inventory + matching scanners
 │       ├── detect_tools.py          # Stack, git state, scope suggestion, local tool inventory
-│       ├── scan_rust.py             # cargo/clippy JSON, suppressions, orphan src files, cargo-machete
-│       ├── scan_ts.py               # knip/fallow/tsc (if installed), suppressions, basic orphan graph
-│       └── scan_dupes.py            # jscpd (if installed) or token-normalized clone scanner + Rust<->TS types
+│       ├── scan_rust.py             # cargo/clippy JSON, suppressions, orphan src, #[cfg(feature)], cargo-machete/fallback deps
+│       ├── scan_ts.py               # knip/fallow/tsc (if installed), suppressions, relative + tsconfig-alias orphan graph
+│       └── scan_dupes.py            # jscpd (if installed) or clustered token-normalized clones (in_test aware) + Rust<->TS types
 ├── docs/design.md
 ├── assets/logo/                     # Brand mark built with logo-design (build_logo.py, SVGs, PNGs, GUIDELINES.md)
 ├── tests/                           # Skill contract tests + Rust/TS fixtures testing every script
@@ -71,9 +72,10 @@ All runtime references inside `skills/deadwood/SKILL.md` use paths relative to `
 
 ## Testing strategy
 
-- **Skill integrity tests:** verify YAML frontmatter (`name`, `description`), confirm every relative link in `SKILL.md` resolves inside `skills/deadwood/`, guard against hardcoded host paths or unprompted `npx` download commands, and check `SKILL.md` line count stays concise.
-- **Script unit and fixture tests (`python3 -m unittest`):** run against real minimal Rust and TypeScript fixtures in temporary directories containing dead code, `#[allow(dead_code)]`, `@ts-ignore`, orphan source files, commented-out code, and exact/renamed duplicated blocks. Assert JSON schema compliance, `--diff` vs `--full` filtering, ignored-directory exclusion, graceful degradation without optional tools, and zero filesystem mutations on target fixtures.
-- **CI (`.github/workflows/ci.yml`):** runs on `push` and `pull_request` with Python 3 and the Rust toolchain to exercise both unit tests and live `cargo check` integration.
+- **Skill integrity tests:** verify YAML frontmatter (`name`, `description`), confirm every relative link in `SKILL.md` resolves inside `skills/deadwood/`, guard against hardcoded host paths or unprompted `npx` download commands, verify logo SVGs stay in sync with `assets/logo/build_logo.py`, and check `SKILL.md` line count stays concise.
+- **External parser unit tests (`tests/test_parsers.py`):** exercise the parsers for `knip`, `fallow`, `tsc`, `jscpd`, `cargo-machete`, and `cargo` JSON messages against representative output fixtures, plus a live `tsc --noEmit` test when `tsc` is installed.
+- **Script unit and fixture tests (`tests/test_scripts.py`):** run against real minimal Rust and TypeScript fixtures in temporary directories containing dead code, `#[allow(dead_code)]`, undeclared `#[cfg(feature = "...")]`, fallback unused Cargo deps, `@ts-ignore`, `tsconfig.json` JSONC/`paths` aliases, orphan source files, commented-out code, 3-way clustered clones, `#[cfg(test)]` separation, and `run_audit.py` orchestration. Assert JSON schema compliance, `--diff` vs `--full` filtering, ignored-directory exclusion, graceful degradation without optional tools, and zero filesystem mutations on target fixtures.
+- **CI (`.github/workflows/ci.yml`):** runs on `push` and `pull_request` with Python 3, Node + TypeScript (`tsc`), and the Rust toolchain (`cargo` + `clippy`) to exercise unit tests alongside live Rust and TypeScript integration.
 
 ## Stated limits
 
@@ -91,3 +93,4 @@ All runtime references inside `skills/deadwood/SKILL.md` use paths relative to `
 | D3 | Name `deadwood` (`Whiskyrie/deadwood`), Rust + TypeScript scope, Nordic/Cistercian-inspired geometric seal logo via `logo-design` | `pare`, `winnow`, `sift` | Literal, immediately discoverable on GitHub and `skills.sh`, while the seal keeps visual kinship with `cister` |
 | D4 | Approach A: lean `SKILL.md` + modular `references/` + read-only Python 3 stdlib scripts + unittest/CI | Markdown-only declarative skill; multi-skill package (`deadwood-rust`, `deadwood-ts`) | Balances low context footprint, deterministic/testable evidence, zero external Python dependencies, and unified Rust + TS monorepo support |
 | D5 | Self-contained `skills/deadwood/` layout, 5-stage pipeline, explicit `Stated limits`, CI running `python3 -m unittest` | Repo-root `SKILL.md`; shell-only scripts | Standard `npx skills add` discovery, clean multi-harness symlinking, cross-platform JSON handling in Python stdlib |
+| D6 | Add single-entry `run_audit.py`, `tsconfig.json` JSONC `paths`/`baseUrl` resolution, clustered/`in_test`-aware clones, Rust `#[cfg(feature)]` + fallback dep check, external parser tests, GitHub templates, and Node/`tsc` CI | Keeping four separate agent commands and pairwise-only clones | Cuts agent tool-call overhead, reduces TS alias and Rust test-code false positives, and validates external tool parsers + live `tsc` in CI |
