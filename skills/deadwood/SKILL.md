@@ -1,24 +1,34 @@
 ---
 name: deadwood
 description: >-
-  Use when auditing, reviewing, or cleaning up dead code, unused exports or
-  dependencies, code duplication, single-use abstractions, suppressed dead-code
-  warnings, or AI-generated clutter in Rust, TypeScript, or Rust + TypeScript
-  repositories.
+  Use when refactoring to shrink a codebase: removing dead code, unused exports
+  or dependencies, code duplication, single-use abstractions, suppressed
+  dead-code warnings, or AI-generated clutter in Rust, TypeScript, or Rust +
+  TypeScript repositories. Applies verified cuts and reports the line delta.
 ---
 
 # deadwood
 
-A disciplined five-stage review for dead code, duplication, and structural
-clutter in **Rust** and **TypeScript** repositories.
+A five-stage **refactor** that deletes dead code, collapses duplication, and
+removes structural clutter in **Rust** and **TypeScript** repositories. The goal
+is fewer lines of code with identical behavior. Finding problems is only the
+means: the deliverable is a smaller, still-green codebase plus its line delta.
 
-It operates in **hybrid mode**: strictly local mechanical cleanups (Tier 1) may
-be applied automatically and verified immediately; every higher-risk removal or
-refactor (Tier 2 and Tier 3) is reported with evidence and waits for explicit
-human approval.
+It operates in **refactor mode** by default: every confirmed `high`-confidence
+finding (Tier 1, 2 and 3) is applied in small batches, each verified by the
+project's build and tests and reverted if it fails. Only findings that need
+human domain knowledge (see Stage 4 "Ask first") wait for approval.
 
 If the user asks for an audit only ("review only", "do not edit", "report
 only"), skip Stage 4 and make zero edits.
+
+## What is not bloat
+
+Measure and cut logic, not content. Do not shorten, split, or "deduplicate"
+LLM prompts, templates, fixtures, SQL, copy text, or other large string
+literals: their length is the product, not clutter. Exclude them from the line
+count you attribute to "code size" and say so in the report when they dominate
+a file. Moving a prompt to a separate file is in scope only if the user asks.
 
 ## Non-goals
 
@@ -87,35 +97,47 @@ Do not copy raw scanner output into the report. Verify every candidate:
    - **Tier 3 (Structural / Refactoring):** code duplication clusters,
      cross-language contract drift, single-use abstractions, redundant wrappers.
 
-## Stage 4: Safe mechanical cleanup (Tier 1 only)
+## Stage 4: Refactor (apply verified cuts)
 
-Run Stage 4 only if **all three** hold:
+Run Stage 4 unless the user asked for a read-only audit. Outside a Git
+repository (`inventory.git.is_git_repo == false`), ask once before editing,
+since edits cannot be diffed or reverted cleanly.
 
-- The user did not ask for a read-only audit.
-- The target is inside a Git repository (`inventory.git.is_git_repo == true`)
-  so edits can be diffed and reverted cleanly.
-- At least one confirmed Tier 1 finding exists.
+1. Record the baseline: `git diff --shortstat` must be empty for the files you
+   will touch (otherwise note pre-existing changes), and note the current HEAD.
+2. Apply `high`-confidence findings in small logical batches, cheapest first:
+   Tier 1 → Tier 2 (dead files, unused symbols/deps, stale suppressions,
+   commented-out blocks, dead `#[cfg]`) → Tier 3 (extract one shared helper per
+   clone cluster, inline single-use abstractions and pass-through wrappers).
+   Each Tier 3 change must make the code shorter; skip one that does not.
+3. After each batch run the project's verification:
+   - Rust: `cargo check --all-targets`, then `cargo test`.
+   - TypeScript: `tsc --noEmit` (or the project's typecheck script), then tests.
+4. If verification fails, revert that batch only (`git checkout -- <files>` /
+   `git restore`), move its items to "Ask first" with the failure output, and
+   continue with the next batch.
 
-Procedure:
+**Ask first** (do not apply without approval):
 
-1. Apply only Tier 1 edits. Never touch Tier 2 or Tier 3 items in this stage.
-2. Immediately run the project's fast verification command:
-   - Rust: `cargo check --all-targets` (and `cargo test` when practical).
-   - TypeScript: `tsc --noEmit` (or the project's typecheck/test script).
-3. If verification fails, revert the offending edit, keep the build green, and
-   demote that item to Tier 2 in the report with the failure note.
+- `medium`-confidence findings.
+- Public API of a published library crate/package (`pub` in a lib crate
+  consumed elsewhere, exported symbols of an npm package).
+- Code reachable only through things static analysis cannot see and you could
+  not rule out (FFI/WASM/Tauri commands, dynamic `import()`, reflection,
+  framework entrypoints, feature flags).
+- Two similar blocks that may be intentionally decoupled (different domains
+  that only look alike today).
+- Any change with no test or build coverage to verify it.
 
-## Stage 5: Structured report and approval gate
+## Stage 5: Report
 
-Present the findings using [references/report-template.md](./references/report-template.md):
+Present the result using [references/report-template.md](./references/report-template.md):
 
-1. Summarize Tier 1 auto-cleanups with the exact verification command and exit
-   status (or state that none were applied and why).
-2. List every Tier 2 and Tier 3 finding with a stable ID (`DW-01`, `DW-02`,
-   ...), `file:line`, category, confidence, evidence, and the false-positive
-   check performed.
-3. **Stop and wait for explicit human approval** before editing any Tier 2 or
-   Tier 3 item.
-4. Once the human approves specific IDs (or `all-tier2`), apply them in small,
-   logical batches, re-run the project's build and test commands after each
-   batch, and report the verified final state.
+1. Lines removed/added per batch and in total (`git diff --shortstat <baseline>`),
+   with the verification command and exit status for each batch.
+2. Every applied finding with a stable ID (`DW-01`, ...), `file:line`, and
+   category; every reverted batch with its failure note.
+3. The "Ask first" list with evidence and proposed action. Once the human
+   approves IDs (or `all`), apply them the same way (batch → verify → revert on
+   failure) and report the new total delta.
+4. Do not commit unless the user asks.

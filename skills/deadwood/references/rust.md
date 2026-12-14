@@ -74,13 +74,13 @@ Before flagging a Rust symbol, file, or dependency as dead, verify it is NOT:
 - **Tier 1 (auto-clean + `cargo check --all-targets`):** unused private `use`
   imports, unused local `let` variables (not holding a RAII guard like a lock
   or `TempDir`!), provably unreachable statements inside a private function.
-- **Tier 2 (human approval):** deleting orphan `.rs` files, removing/narrowing
+- **Tier 2 (apply if high confidence, verify per batch):** deleting orphan `.rs` files, removing/narrowing
   `pub` items, removing `#[allow(dead_code)]`, removing `Cargo.toml`
   dependencies, removing commented-out code blocks or dead `#[cfg]` branches.
-- **Tier 3 (human approval):** deduplicating Rust logic, collapsing single-use
+- **Tier 3 (apply if high confidence, verify per batch):** deduplicating Rust logic, collapsing single-use
   traits/wrappers, consolidating duplicated workspace helpers.
 
 **RAII guard warning:** never auto-delete an unused local variable in Rust
 without checking its type. Values like `MutexGuard`, `TempDir`, tracing spans,
 or drop guards are intentionally held solely for their `Drop` side effect.
-Demote any uncertain binding to Tier 2.
+Put any uncertain binding in "Ask first".

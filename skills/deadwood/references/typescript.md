@@ -78,13 +78,13 @@ it is NOT:
   `import` specifiers (never side-effect `import "pkg"`!), unused local
   `const`/`let` bindings with pure initializers (no side effects!), provably
   unreachable statements after `return`/`throw` inside a private function.
-- **Tier 2 (human approval):** deleting orphan files, removing/un-exporting
+- **Tier 2 (apply if high confidence, verify per batch):** deleting orphan files, removing/un-exporting
   `export` symbols or types, removing `package.json` dependencies, removing
   `@ts-ignore`/`eslint-disable`, removing commented-out code blocks.
-- **Tier 3 (human approval):** deduplicating TS logic/components/hooks,
+- **Tier 3 (apply if high confidence, verify per batch):** deduplicating TS logic/components/hooks,
   collapsing single-use wrappers, consolidating duplicate DTOs or Rust ↔ TS
   contracts.
 
 **Side-effect warning:** never auto-remove a side-effect import (`import "./init"`)
 or a variable whose initializer performs work (`const unused = startServer()`).
-Demote any initializer with potential side effects to Tier 2.
+Put any initializer with potential side effects in "Ask first".

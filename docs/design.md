@@ -94,3 +94,14 @@ All runtime references inside `skills/deadwood/SKILL.md` use paths relative to `
 | D4 | Approach A: lean `SKILL.md` + modular `references/` + read-only Python 3 stdlib scripts + unittest/CI | Markdown-only declarative skill; multi-skill package (`deadwood-rust`, `deadwood-ts`) | Balances low context footprint, deterministic/testable evidence, zero external Python dependencies, and unified Rust + TS monorepo support |
 | D5 | Self-contained `skills/deadwood/` layout, 5-stage pipeline, explicit `Stated limits`, CI running `python3 -m unittest` | Repo-root `SKILL.md`; shell-only scripts | Standard `npx skills add` discovery, clean multi-harness symlinking, cross-platform JSON handling in Python stdlib |
 | D6 | Add single-entry `run_audit.py`, `tsconfig.json` JSONC `paths`/`baseUrl` resolution, clustered/`in_test`-aware clones, Rust `#[cfg(feature)]` + fallback dep check, external parser tests, GitHub templates, and Node/`tsc` CI | Keeping four separate agent commands and pairwise-only clones | Cuts agent tool-call overhead, reduces TS alias and Rust test-code false positives, and validates external tool parsers + live `tsc` in CI |
+
+## Revision: refactor mode (2026-12-14)
+
+D2's approval gate made the skill an audit in practice: only unused imports and
+locals were ever changed. The default is now **refactor mode**: every
+`high`-confidence finding in Tier 1, 2 and 3 is applied in batches, each
+verified by build and tests and reverted on failure, and the report leads with
+the net line delta. Medium-confidence items, published library APIs, unprovable
+dynamic entrypoints and cross-language contract choices still go to an
+"Ask first" list. Large string literals (LLM prompts, templates, fixtures) are
+explicitly not treated as bloat. "Report only" keeps the read-only audit.

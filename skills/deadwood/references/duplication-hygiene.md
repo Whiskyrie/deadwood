@@ -45,7 +45,7 @@ apps, WASM packages, or Rust API + TS frontend):
    duplicated definitions as **Tier 3** findings.
 3. Recommend a single source of truth appropriate to the project (e.g., shared
    schema, `ts-rs`, `specta`, `typeshare`, or OpenAPI codegen) rather than
-   deleting either side without human approval.
+   deleting either side; this choice always goes to "Ask first".
 
 ## Structural hygiene ("etc.")
 

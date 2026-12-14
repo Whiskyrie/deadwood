@@ -1,4 +1,4 @@
-# Report Template and Approval Gate
+# Report Template
 
 Use this exact structure in Stage 5. Omit empty subsections cleanly with `None.`
 instead of padding. Keep every finding grounded in verified evidence (`file:line`
@@ -10,41 +10,39 @@ and concrete check performed).
 - **Root:** `<repo-path>`
 - **Scope:** `diff (<base-or-working-tree>)` | `full`
 - **Stack:** Rust | TypeScript | Rust + TypeScript
-- **Mode:** hybrid | read-only
+- **Mode:** refactor | read-only
 - **Tools used:** `<comma-separated list>`
 - **Tools unavailable (fallback used):** `<comma-separated list or none>`
+- **Net change:** `-<removed> / +<added> lines` (`git diff --shortstat <baseline>`)
+- **Not counted as bloat:** `<prompt/template/fixture files left untouched, or none>`
 
-## 1. Auto-cleaned (Tier 1)
+## 1. Applied (verified)
 
-| Location | Change | Verification |
+| Batch | IDs | Change | Lines | Verification |
+|---|---|---|---|---|
+| 1 | `DW-01`, `DW-02` | Removed unused imports and orphan `src/legacy.ts` | -64 / +0 | `tsc --noEmit` (exit 0), `npm test` (exit 0) |
+| 2 | `DW-03` | Extracted `normalizeInvoice` from `src/a.ts:20-48` and `src/b.ts:15-43` | -31 / +16 | `tsc --noEmit` (exit 0), `npm test` (exit 0) |
+
+## 2. Reverted
+
+| Batch | IDs | Failure |
 |---|---|---|
-| `src/foo.rs:3` | Removed unused private import `std::fmt::Debug` | `cargo check --all-targets` (exit 0) |
+| 3 | `DW-04` | `cargo test` failed: `cache::tests::mock_store` uses `trait CacheStore` |
 
-*(If read-only mode, outside Git, or no Tier 1 items: write one sentence stating why nothing was auto-cleaned.)*
+*(Write `None.` if every batch passed.)*
 
-## 2. Pending approval — Tier 2 (Safe removals with review)
+## 3. Ask first
 
-| ID | Category | Confidence | Location | Evidence & false-positive check | Proposed action |
-|---|---|---|---|---|---|
-| `DW-01` | dead-file | high | `src/legacy.ts` | Zero imports across repo; not in `package.json` entrypoints or dynamic imports | Delete file |
-| `DW-02` | unused-dep | medium | `Cargo.toml:14` | `regex` flagged by `cargo-machete`; no `regex::` or macro usage found | Remove dependency |
+| ID | Category | Confidence | Location | Why it needs you | Proposed action | Est. lines |
+|---|---|---|---|---|---|---|
+| `DW-05` | unused-pub | medium | `src/lib.rs:40` | Lib crate may have external consumers | Remove `pub fn legacy_parse` | -22 |
 
-## 3. Pending approval — Tier 3 (Duplication & structural refactoring)
-
-| ID | Category | Confidence | Locations | Evidence & coupling note | Proposed action |
-|---|---|---|---|---|---|
-| `DW-03` | duplication | high | `src/a.ts:20-48`, `src/b.ts:15-43` | 29-line Type 2 clone encoding the same invoice normalization rule (must change together) | Extract shared `normalizeInvoice` helper |
-| `DW-04` | single-use-abstraction | medium | `src/store.rs:12-30` | `trait CacheStore` has 1 impl, no test mocks, and no public library consumers | Collapse trait into concrete struct |
-
-## 4. Not flagged / deferred
+## 4. Kept on purpose
 
 - Skipped generated/build directories (`target/`, `node_modules/`, `dist/`).
-- Kept intentionally: `<list any notable public API / macro / framework items checked and preserved, or "None.">`
+- `<public API / macro / framework items checked and preserved, or "None.">`
 
-## Approval gate
-
-No Tier 2 or Tier 3 files have been modified.
-Reply with the IDs to apply (for example `DW-01, DW-03`), `all-tier2`, `all`, or `none`.
+Reply with the IDs to apply (for example `DW-05`), `all`, or `none`.
 ```
 
 ## Severity and confidence calibration

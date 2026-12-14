@@ -7,9 +7,9 @@
 
 # deadwood
 
-A portable agent skill for reviewing dead code, code duplication, and structural clutter in **Rust** and **TypeScript** repositories (including Rust + TypeScript monorepos).
+A portable agent skill that refactors away dead code, code duplication, and structural clutter in **Rust** and **TypeScript** repositories (including Rust + TypeScript monorepos).
 
-`deadwood` pairs a lean `SKILL.md` with modular language references and read-only Python 3 stdlib scripts that collect deterministic evidence without hidden downloads or model API calls. It runs in **hybrid mode**: strictly local mechanical cleanups (Tier 1) are applied and verified immediately, while higher-risk removals and refactors (Tier 2 and Tier 3) are reported with evidence and wait for explicit human approval.
+`deadwood` pairs a lean `SKILL.md` with modular language references and read-only Python 3 stdlib scripts that collect deterministic evidence without hidden downloads or model API calls. It runs in **refactor mode**: every high-confidence finding (Tier 1, 2 and 3) is applied in small batches, each verified by the project's build and tests and reverted on failure, and the report gives the net line delta. Only ambiguous findings (medium confidence, published library APIs, dynamic entrypoints) wait for approval. LLM prompts, templates and other large string literals are not treated as bloat. Ask for "report only" to get a read-only audit.
 
 Logo usage rules: [assets/logo/GUIDELINES.md](assets/logo/GUIDELINES.md).
 
@@ -46,39 +46,33 @@ Clone the repository and copy or symlink `skills/deadwood` into your agent's ski
 | 1 | Scope & inventory | `scripts/run_audit.py` detects Rust/TS stack, Git state, `--diff` vs `--full` scope, and locally installed tools; loads only matching `references/*.md` |
 | 2 | Deterministic collection | Runs only the matching read-only scanners (`scan_rust.py`, `scan_ts.py`, `scan_dupes.py`) and returns one consolidated JSON payload without downloading packages |
 | 3 | Semantic verification | Filters false positives (library `pub` APIs, proc-macros, FFI/WASM/Tauri, `#[cfg]`, dynamic imports, framework entrypoints) and checks semantic clones/abstractions |
-| 4 | Safe mechanical cleanup | **Tier 1 only** (unused private imports, local variables, local unreachable code) when Git is present and not read-only; verified immediately with build/tests and reverted on failure |
-| 5 | Report & approval gate | Presents Tier 1 results + Tier 2/3 findings with IDs (`DW-01`, ...), evidence, and risk; stops until the human approves |
+| 4 | Refactor | Applies high-confidence Tier 1 → 2 → 3 cuts in batches; runs build/tests after each batch and reverts a failing batch |
+| 5 | Report | Net line delta, applied/reverted batches with verification, and an "Ask first" list for ambiguous findings |
 
 ## Example report
 
 ```markdown
 # deadwood report
 
-- **Scope:** `diff (main)` · **Stack:** Rust + TypeScript · **Mode:** hybrid
+- **Scope:** `diff (main)` · **Stack:** Rust + TypeScript · **Mode:** refactor
+- **Net change:** `-142 / +18 lines`
 
-## 1. Auto-cleaned (Tier 1)
+## 1. Applied (verified)
 
-| Location | Change | Verification |
-|---|---|---|
-| `src/parser.rs:3` | Removed unused private import `std::collections::HashMap` | `cargo check --all-targets` (exit 0) |
+| Batch | IDs | Change | Lines | Verification |
+|---|---|---|---|---|
+| 1 | `DW-01`, `DW-02` | Removed dead `#[cfg(feature = "legacy_export")]` branch and orphan `web/src/legacyBanner.tsx` | -96 / +0 | `cargo test` (exit 0), `tsc --noEmit` (exit 0) |
+| 2 | `DW-03` | Extracted shared `normalizeInvoice` from two 29-line clones | -46 / +18 | `tsc --noEmit` (exit 0), `npm test` (exit 0) |
 
-## 2. Pending approval — Tier 2 (Safe removals with review)
+## 2. Reverted
 
-| ID | Category | Confidence | Location | Evidence & false-positive check | Proposed action |
-|---|---|---|---|---|---|
-| `DW-01` | dead-cfg-feature | high | `src/metrics.rs:14` | `#[cfg(feature = "legacy_export")]` not declared in `Cargo.toml` | Remove dead branch |
-| `DW-02` | orphan-file | high | `web/src/legacyBanner.tsx` | Zero relative or `@/*` imports; not in `package.json` or routes | Delete file |
+None.
 
-## 3. Pending approval — Tier 3 (Duplication & structural refactoring)
+## 3. Ask first
 
-| ID | Category | Confidence | Locations | Evidence & coupling note | Proposed action |
-|---|---|---|---|---|---|
-| `DW-03` | cross-language-contract | medium | `src/billing.rs:18`, `web/src/types.ts:9` | `InvoiceSummary` drifted (`currency_code` only in Rust) | Align fields or generate TS types |
-
-## Approval gate
-
-No Tier 2 or Tier 3 files have been modified.
-Reply with the IDs to apply (for example `DW-01, DW-02`), `all-tier2`, `all`, or `none`.
+| ID | Category | Confidence | Location | Why it needs you | Proposed action | Est. lines |
+|---|---|---|---|---|---|---|
+| `DW-04` | cross-language-contract | medium | `src/billing.rs:18`, `web/src/types.ts:9` | Pick a source of truth for `InvoiceSummary` | Generate TS types with `ts-rs` | -12 |
 ```
 
 ## Helper scripts
